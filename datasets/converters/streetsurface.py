@@ -98,70 +98,70 @@ def generate_synthetic_samples(out_root, count_per_class=30):
 
 
 def convert_dataset(raw_dir, csv_file, out_root):
+    """raw_dir: the unzipped s_1024 folder (images named <mapillary_image_id>.jpg, maybe in subfolders).
+    csv_file: streetSurfaceVis_v1_0.csv (columns include mapillary_image_id, surface_type, train)."""
     if not os.path.exists(csv_file) or not os.path.exists(raw_dir):
         raise FileNotFoundError(
             f"StreetSurfaceVis raw files not found at raw_dir='{raw_dir}' or csv_file='{csv_file}'. "
-            "Please download the 1024px version from Zenodo (DOI: 10.5281/zenodo.11449977) "
-            "and pass --raw-dir and --csv."
+            "Please download s_1024.zip and streetSurfaceVis_v1_0.csv from Zenodo "
+            "(DOI: 10.5281/zenodo.11449977) and pass --raw-dir and --csv."
         )
 
-    records = []
+    # images may sit in nested folders after unzipping: index them by file stem
+    paths = {}
+    for root, _, files in os.walk(raw_dir):
+        for f in files:
+            if f.lower().endswith((".jpg", ".jpeg", ".png")):
+                paths[os.path.splitext(f)[0]] = os.path.join(root, f)
+
+    records = []          # (stem, class, dataset's own train flag)
     with open(csv_file, "r", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            img_name = row.get("image_name") or row.get("filename") or row.get("image")
-            lbl_str = row.get("surface_type") or row.get("surface") or row.get("class")
-            cls_id = parse_label(lbl_str)
-            if img_name and cls_id is not None:
-                records.append((img_name, cls_id))
+        for row in csv.DictReader(f):
+            stem = (row.get("mapillary_image_id") or row.get("image_name") or row.get("filename") or "").strip()
+            stem = os.path.splitext(os.path.basename(stem))[0]
+            cls_id = parse_label(row.get("surface_type") or row.get("surface") or "")
+            if stem and cls_id is not None and stem in paths:
+                is_train = str(row.get("train", "True")).strip().lower() in ("true", "1", "yes")
+                records.append((stem, cls_id, is_train))
 
     if not records:
-        raise ValueError(f"No valid records matching surface classes found in CSV '{csv_file}'.")
+        raise ValueError(f"No images in '{raw_dir}' match labelled rows of '{csv_file}'.")
 
+    # test = the dataset authors' held-out cities (train == False); val = 15% of the rest
     rng = random.Random(SEED)
-    rng.shuffle(records)
-
-    n_train = int(len(records) * 0.70)
-    n_val = int(len(records) * 0.15)
-    splits = {
-        "train": [],
-        "val": [],
-        "test": [],
-    }
-    surface_labels = {}
+    train_pool = [r for r in records if r[2]]
+    rng.shuffle(train_pool)
+    n_val = int(len(train_pool) * 0.15)
+    split_of = {r[0]: "test" for r in records if not r[2]}
+    split_of.update({r[0]: "val" for r in train_pool[:n_val]})
+    split_of.update({r[0]: "train" for r in train_pool[n_val:]})
 
     make_dirs(out_root, ["train", "val", "test"], ["images"])
-
-    for idx, (img_name, cls_id) in enumerate(records):
-        stem = os.path.splitext(os.path.basename(img_name))[0]
-        if idx < n_train:
-            split = "train"
-        elif idx < n_train + n_val:
-            split = "val"
-        else:
-            split = "test"
-
-        src_path = os.path.join(raw_dir, img_name)
-        if not os.path.exists(src_path):
-            continue
-
-        img = cv2.imread(src_path)
+    splits = {"train": [], "val": [], "test": []}
+    surface_labels = {}
+    for stem, cls_id, _ in records:
+        img = cv2.imread(paths[stem])
         if img is None:
             continue
-
+        split = split_of[stem]
         out = letterbox(img)
-        dst_path = os.path.join(out_root, "images", split, f"{stem}.jpg")
-        cv2.imwrite(dst_path, out["image"], [cv2.IMWRITE_JPEG_QUALITY, 95])
-
+        cv2.imwrite(os.path.join(out_root, "images", split, f"{stem}.jpg"), out["image"],
+                    [cv2.IMWRITE_JPEG_QUALITY, 95])
         splits[split].append(stem)
         surface_labels[stem] = cls_id
 
     write_splits(out_root, splits)
     with open(os.path.join(out_root, "surface.json"), "w") as f:
         json.dump(surface_labels, f, indent=2)
+    print_counts("StreetSurfaceVis", splits, surface_labels, out_root)
 
+
+def print_counts(name, splits, labels, out_root):
     total = sum(len(v) for v in splits.values())
-    print(f"Converted {total} StreetSurfaceVis images to {out_root}")
+    print(f"Converted {total} {name} images to {out_root}")
+    for split, stems in splits.items():
+        per = [sum(1 for s in stems if labels[s] == c) for c in range(len(SURFACE_NAMES))]
+        print(f"  {split:5s} {len(stems):6d}  " + "  ".join(f"{n}={k}" for n, k in zip(SURFACE_NAMES, per)))
 
 
 def main():
