@@ -1,7 +1,7 @@
 run_name: 20261103_multitask_main
 data_root: /content/data
 # streetsurface and rtk: road-surface datasets from Person B (surface labels only)
-datasets: [speedbump, rdd, bdd, idd, streetsurface, rtk]
+datasets: [speedbump, rdd, bdd, idd, streetsurface]
 tasks: [det, seg, depth, surface, lean]
 loss_weighting: uncertainty
 p_lean: 0.5          # share of images tilted to teach the lean head
